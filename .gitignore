@@ -1,0 +1,22 @@
+# Node
+node_modules/
+npm-debug.log*
+pnpm-lock.yaml
+package-lock.json
+
+# PM2
+.root/.pm2/
+*.pid
+
+# Env
+.env
+.env.* 
+
+# Mac/OS
+.DS_Store
+
+# Arduino build artifacts
+*.elf
+*.bin
+*.hex
+build/

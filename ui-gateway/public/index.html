@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Real Time Bus Tracker</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+<style>
+:root{
+  --bg1:#43435e; --bg2:#4b4a67; --bg3:#606f69; --bg4:#5b7d9d;
+}
+body{
+  min-height:100vh; color:#fff;
+  background:
+    radial-gradient(1200px 1200px at 0% 0%,   var(--bg1) 0%, transparent 60%),
+    radial-gradient(1000px 1000px at 100% 0%, var(--bg2) 0%, transparent 60%),
+    radial-gradient(1200px 1200px at 0% 100%, var(--bg3) 0%, transparent 60%),
+    radial-gradient(900px  900px  at 100% 100%,var(--bg4) 0%, transparent 60%),
+    #0b1220;
+  background-attachment: fixed;
+  animation: floatBG 18s ease-in-out infinite;
+}
+@keyframes floatBG{
+  0%{background-position:0% 0%,100% 0%,0% 100%,100% 100%,0 0;}
+  50%{background-position:10% 5%,90% 8%,6% 96%,92% 92%,0 0;}
+  100%{background-position:0% 0%,100% 0%,0% 100%,100% 100%,0 0;}
+}
+#map{height:78vh;min-height:420px;}
+.glass{backdrop-filter: blur(12px);background: rgba(255,255,255,0.14);border: 1px solid rgba(255,255,255,0.2);}
+.chip{transition: transform .12s ease, box-shadow .12s ease;}
+.chip:hover{transform: translateY(-2px); box-shadow: 0 8px 20px rgba(0,0,0,.18);}
+.tag{background: rgba(0,0,0,.75); color:#fff; border-radius:.4rem; padding:.2rem .5rem;}
+.speedline{background: var(--clr,#3b82f6); color:#fff; padding:.35rem .6rem; font-weight:700; border-radius:.35rem; display:inline-block; min-width:90px; text-align:center; letter-spacing:.3px;}
+@media (max-width:1024px){ #map{height:65vh;} }
+@media (max-width:640px){
+  .hdr-actions{gap:.5rem;flex-wrap:wrap;}
+  #map{height:60vh;min-height:360px;}
+  #chips{overflow-x:auto;white-space:nowrap;padding-bottom:.25rem;}
+  #chips>*{display:inline-block;}
+  .leaflet-control-layers{font-size:12px!important;border-radius:.5rem!important;overflow:hidden;}
+}
+</style>
+</head>
+<body>
+<header class="sticky top-0 z-30 bg-[#1b263b]/90 backdrop-blur p-[1px]">
+  <div class="flex justify-between items-center p-3">
+    <h1 class="font-bold text-lg">BAIUST Real Time Bus Tracker</h1>
+    <div class="hdr-actions flex items-center gap-3">
+      <button id="selectAll" class="px-3 py-2 rounded-xl border border-white/50">Select All</button>
+      <button id="clearAll" class="px-3 py-2 rounded-xl border border-white/50">Clear</button>
+      <button id="refresh" class="px-3 py-2 rounded-xl border border-white/50">Refresh</button>
+    </div>
+  </div>
+</header>
+
+<main class="max-w-7xl mx-auto grid grid-cols-12 gap-4 p-4">
+  <aside class="col-span-12 lg:col-span-4 space-y-4">
+    <section class="p-4 rounded-2xl glass shadow-md">
+      <div class="flex justify-between mb-2">
+        <h2 class="font-semibold">Bus List</h2>
+        <span id="online" class="text-xs text-white/80">0 online</span>
+      </div>
+      <div id="chips" class="flex flex-wrap gap-2"></div>
+    </section>
+
+    <section class="p-4 rounded-2xl glass shadow-md">
+      <div class="flex justify-between mb-2">
+        <h3 class="font-semibold">Selected Buses</h3>
+        <span id="selCount" class="text-xs text-white/80">0</span>
+      </div>
+      <div id="cards" class="grid gap-3"></div>
+    </section>
+  </aside>
+
+  <section class="col-span-12 lg:col-span-8">
+    <div class="relative rounded-2xl overflow-hidden glass shadow-md">
+      <div id="map"></div>
+      <div class="absolute top-3 left-3 bg-black/60 text-white px-3 py-1 rounded-lg text-xs">Live SSE Mode</div>
+    </div>
+  </section>
+</main>
+
+<script>
+const COLORS=['#ef4444','#f97316','#f59e0b','#22c55e','#06b6d4','#3b82f6','#8b5cf6','#a855f7','#ec4899','#84cc16','#eab308','#14b8a6','#fb7185','#6366f1','#10b981'];
+const state={devices:[],selected:new Map(),layers:new Map(),streams:new Map(),prev:new Map()};
+
+function toRad(d){return d*Math.PI/180;}
+function haversineMeters(a,b){const R=6371000;const dLat=toRad(b[0]-a[0]),dLon=toRad(b[1]-a[1]);const la1=toRad(a[0]),la2=toRad(b[0]);const h=Math.sin(dLat/2)**2+Math.cos(la1)*Math.cos(la2)*Math.sin(dLon/2)**2;return 2*R*Math.asin(Math.sqrt(h));}
+function plus6(str){ if(!str)return ''; const d=new Date(str); if(isNaN(d))return str; d.setHours(d.getHours()+6); const pad=n=>String(n).padStart(2,'0'); return `${d.getUTCFullYear()}-${pad(d.getUTCMonth()+1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())} +06:00`; }
+
+const CUMILLA=[23.4607,91.1809];
+const cartoStreet=L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png',{maxZoom:20,attribution:'&copy; CARTO & OpenStreetMap'});
+const esriSat=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:19,attribution:'Tiles © Esri'});
+const cartoLabels=L.tileLayer('https://{s}.basemaps.cartocdn.com/light_only_labels/{z}/{x}/{y}{r}.png',{maxZoom:20,attribution:'&copy; CARTO labels',pane:'overlayPane',opacity:.95});
+const map=L.map('map',{zoomControl:true,layers:[esriSat,cartoLabels]}).setView(CUMILLA,15);
+const baseLayers={'Street (CARTO)':cartoStreet,'Satellite (Esri)':esriSat};
+const overlays={'Labels (CARTO)':cartoLabels};
+L.control.layers(baseLayers,overlays,{collapsed:false}).addTo(map);
+
+function iconFor(color){
+  const svg=encodeURIComponent(`<?xml version='1.0'?><svg xmlns='http://www.w3.org/2000/svg' width='38' height='38'>
+    <circle cx='19' cy='19' r='8' fill='${color}' stroke='white' stroke-width='3'>
+      <animate attributeName='r' values='8;11;8' dur='1.2s' repeatCount='indefinite'/>
+    </circle></svg>`);
+  return L.icon({iconUrl:`data:image/svg+xml,${svg}`,iconSize:[36,36],iconAnchor:[18,18]});
+}
+function ensureLayer(id,color){
+  if(state.layers.has(id))return state.layers.get(id);
+  const marker=L.marker(CUMILLA,{icon:iconFor(color)}).addTo(map);
+  marker.bindTooltip(id,{permanent:true,direction:'right',className:'tag'});
+  const trail=L.polyline([], {color,weight:5,opacity:.9}).addTo(map);
+  const obj={marker,trail,color}; state.layers.set(id,obj); return obj;
+}
+function removeLayer(id){const l=state.layers.get(id); if(!l)return; l.marker.remove(); l.trail.remove(); state.layers.delete(id);}
+
+async function api(p){ const r=await fetch(p); if(!r.ok)throw new Error('HTTP '+r.status); return r.json(); }
+async function fetchDevices(){
+  try{
+    const list=await api('/proxy/devices');
+    state.devices=Array.isArray(list)?list.sort((a,b)=>a.device_id.localeCompare(b.device_id)):[];
+    document.getElementById('online').textContent=`${state.devices.length} online`;
+    renderChips();
+  }catch(e){ console.error(e); }
+}
+
+function renderChips(){
+  const holder=document.getElementById('chips'); holder.innerHTML='';
+  const ids=Array.from({length:15},(_,i)=>`bus${String(i+1).padStart(2,'0')}`);
+  ids.forEach((id,idx)=>{
+    const color=COLORS[idx%COLORS.length], on=state.selected.has(id);
+    const el=document.createElement('button');
+    el.className='chip px-3 py-2 rounded-full text-xs font-semibold';
+    el.style.background=on?color:'rgba(255,255,255,0.2)';
+    el.style.color=on?'#fff':'#111';
+    el.style.border=`2px solid ${color}`;
+    el.textContent=id;
+    el.onclick=()=>toggle(id,idx);
+    holder.appendChild(el);
+  });
+}
+function renderCards(){
+  const wrap=document.getElementById('cards'); wrap.innerHTML='';
+  const ids=Array.from(state.selected.keys()).sort();
+  document.getElementById('selCount').textContent=ids.length;
+  ids.forEach((id,idx)=>{
+    const color=COLORS[idx%COLORS.length];
+    const card=document.createElement('div');
+    card.className='rounded-xl glass p-3 relative';
+    card.innerHTML=`
+      <div class='flex justify-between items-center'>
+        <div class='flex items-center gap-2'>
+          <span class='w-3 h-3 rounded-full' style='background:${color}'></span>
+          <b>${id}</b>
+        </div>
+        <div class='flex gap-1'>
+          <button data-act='center' class='px-2 py-1 text-xs rounded border'>Center</button>
+          <button data-act='clear' class='px-2 py-1 text-xs rounded border'>Clear</button>
+          <button data-act='stop' class='px-2 py-1 text-xs rounded border text-rose-500'>Stop</button>
+        </div>
+      </div>
+      <div class='grid grid-cols-2 mt-2 text-sm'>
+        <div>Lat: <b data-lat>-</b></div>
+        <div>Lon: <b data-lon>-</b></div>
+        <div>Speed:</div>
+        <div><span class='speedline' style='--clr:${color}'><span data-speed>0</span> km/h</span></div>
+      </div>
+      <div class='mt-1 text-xs text-white/80'>Updated: <span data-time>-</span></div>
+    `;
+    card.dataset.id=id;
+    card.querySelector('[data-act="center"]').onclick=()=>centerOn(id);
+    card.querySelector('[data-act="clear"]').onclick=()=>clearTrail(id);
+    card.querySelector('[data-act="stop"]').onclick=()=>toggle(id,idx);
+    wrap.appendChild(card);
+  });
+}
+function updateCard(id,data){
+  const card=document.querySelector(`[data-id='${id}']`); if(!card)return;
+  card.querySelector('[data-lat]').textContent=Number(data.lat).toFixed(5);
+  card.querySelector('[data-lon]').textContent=Number(data.lon).toFixed(5);
+  const sp=Number(data.speed_kph||0);
+  card.querySelector('[data-speed]').textContent=(sp<1?0:sp).toFixed(1);
+  let when=''; if(data.local_ts) when=data.local_ts; else if(data.utc_ts) when=plus6(data.utc_ts); else if(data.server_ts) when=plus6(data.server_ts);
+  card.querySelector('[data-time]').textContent=(when||'').toString().replace('T',' ').replace('Z','');
+}
+
+function toggle(id,idx){
+  if(state.selected.has(id)){ state.selected.delete(id); stopStream(id); removeLayer(id); }
+  else {
+    state.selected.set(id,true);
+    const color=COLORS[idx%COLORS.length];
+    ensureLayer(id,color);
+    fetch(`/proxy/data?device_id=${encodeURIComponent(id)}`)
+      .then(r=>r.json()).then(p=>{
+        if(p && p.lat && p.lon){
+          const l=ensureLayer(id,color);
+          l.marker.setLatLng([p.lat,p.lon]); l.trail.addLatLng([p.lat,p.lon]);
+          updateCard(id,p); map.setView([p.lat,p.lon], Math.max(15,map.getZoom()));
+          state.prev.set(id,[p.lat,p.lon]);
+        }
+      }).catch(()=>{});
+    startStream(id,color);
+  }
+  renderChips(); renderCards();
+}
+function startStream(id,color){
+  stopStream(id);
+  const es=new EventSource(`/proxy/live?device_id=${encodeURIComponent(id)}`);
+  const onPoint=(p)=>{
+    const prev=state.prev.get(p.device_id);
+    if(prev){
+      const dist=haversineMeters(prev,[p.lat,p.lon]);
+      const sp=Number(p.speed_kph||0);
+      if(dist>80 && sp<20) return; // jump filter
+    }
+    const l=ensureLayer(id,color);
+    l.marker.setLatLng([p.lat,p.lon]); l.trail.addLatLng([p.lat,p.lon]);
+    updateCard(id,p); state.prev.set(id,[p.lat,p.lon]);
+  };
+  es.addEventListener(id,(ev)=>onPoint(JSON.parse(ev.data)));
+  es.onmessage=(ev)=>{ try{const p=JSON.parse(ev.data); if(p && p.device_id===id) onPoint(p);}catch(_){ } };
+  es.onerror=()=>{}; state.streams.set(id,es);
+}
+function stopStream(id){const s=state.streams.get(id); if(s) s.close(); state.streams.delete(id);}
+function centerOn(id){const l=state.layers.get(id); if(!l) return; map.setView(l.marker.getLatLng(), Math.max(15,map.getZoom()));}
+function clearTrail(id){const l=state.layers.get(id); if(!l) return; l.trail.setLatLngs([]);}
+
+refresh.onclick=fetchDevices;
+selectAll.onclick=()=>{const ids=Array.from({length:15},(_,i)=>`bus${String(i+1).padStart(2,'0')}`); ids.forEach((id,idx)=>{ if(!state.selected.has(id)) toggle(id,idx); });};
+clearAll.onclick=()=>{ Array.from(state.selected.keys()).forEach((id)=>{ const idx=parseInt(id.slice(3),10)-1; toggle(id,idx); });};
+
+fetchDevices(); renderChips(); renderCards();
+</script>
+</body>
+</html>
