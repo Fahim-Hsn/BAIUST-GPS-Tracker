@@ -9,8 +9,6 @@ package-lock.json
 *.pid
 
 # Env
-.env
-.env.* 
 
 # Mac/OS
 .DS_Store
@@ -20,3 +18,4 @@ package-lock.json
 *.bin
 *.hex
 build/
+config.bat

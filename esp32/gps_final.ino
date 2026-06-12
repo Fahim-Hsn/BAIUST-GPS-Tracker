@@ -31,7 +31,7 @@ const float MOVE_DEADBAND_M = 0.0;
 const float SPEED_CLAMP_KPH = 5.0;   
 const float EMA_ALPHA       = 0.40;  
 
-U8G2_SH1106_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, U8X8_PIN_NONE, OLED_SCL,OLED_SDA);
+U8G2_SH1106_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, U8X8_PIN_NONE, 22, 21);
 
 TinyGPSPlus gps;
 HardwareSerial GPSserial(2);
